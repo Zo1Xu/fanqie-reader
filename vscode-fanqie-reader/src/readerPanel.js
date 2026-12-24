@@ -54,8 +54,8 @@ class ReaderPanel {
   async openChapter(itemId) {
     const id = String(itemId || '');
     if (this.loading?.id === id) {
-      // One key press can reach both the webview and the contributed command. The
-      // first caller reports a failure; later ones only wait for the same load.
+      // Double-clicking a chapter button asks for the same chapter twice. The first
+      // caller reports a failure; later ones only wait for the same load.
       await Promise.all([this.show(), this.loading.promise]).catch(() => {});
       return;
     }

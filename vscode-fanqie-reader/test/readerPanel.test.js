@@ -127,7 +127,7 @@ test('simultaneous requests for one chapter load it once without blocking later 
   });
   await reader.openChapter('10');
 
-  // Alt+PageDown can reach both the webview handler and the contributed command.
+  // Overlapping requests, as a double click on the next button produces.
   await Promise.all([view.receive({ type: 'next' }), reader.nextChapter()]);
   assert.deepEqual(requests, ['10', '11']);
   assert.equal(reader.currentChapter.id, '11');
