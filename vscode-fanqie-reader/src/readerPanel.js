@@ -14,6 +14,7 @@ class ReaderPanel {
     this.currentChapter = undefined;
     this.pendingItemId = undefined;
     this.loadingSequence = 0;
+    this.loading = undefined;
     this.viewWaiters = new Set();
   }
 
@@ -39,6 +40,7 @@ class ReaderPanel {
       if (this.view === view) {
         this.view = undefined;
         this.loadingSequence += 1;
+        this.loading = undefined;
         this.#updateVisibilityContext();
       }
     });
@@ -50,8 +52,28 @@ class ReaderPanel {
   }
 
   async openChapter(itemId) {
+    const id = String(itemId || '');
+    if (this.loading?.id === id) {
+      // Double-clicking a chapter button asks for the same chapter twice. The first
+      // caller reports a failure; later ones only wait for the same load.
+      await Promise.all([this.show(), this.loading.promise]).catch(() => {});
+      return;
+    }
+    const loading = { id, promise: undefined };
+    this.loading = loading;
+    loading.promise = this.#loadChapter(id);
+    try {
+      await loading.promise;
+    } finally {
+      if (this.loading === loading) {
+        this.loading = undefined;
+      }
+    }
+  }
+
+  async #loadChapter(itemId) {
     const sequence = ++this.loadingSequence;
-    this.pendingItemId = String(itemId || '');
+    this.pendingItemId = itemId;
     const view = await this.#showReaderView();
     this.currentChapter = undefined;
     this.#updateVisibilityContext();
@@ -60,8 +82,9 @@ class ReaderPanel {
     const terminalOptions = { terminalPrompt: this.#getTerminalPrompt() };
     view.webview.html = getLoadingHtml(view.webview, terminalOptions);
 
+    let chapter;
     try {
-      const chapter = await this.client.getChapter(itemId);
+      chapter = await this.client.getChapter(itemId);
       if (sequence !== this.loadingSequence) {
         return;
       }
@@ -70,7 +93,6 @@ class ReaderPanel {
       view.description = `${chapter.bookName} · ${chapter.title}`;
       view.webview.html = getChapterHtml(view.webview, chapter, terminalOptions);
       this.#updateVisibilityContext();
-      await this.#saveProgress(chapter);
     } catch (error) {
       if (sequence !== this.loadingSequence) {
         return;
@@ -81,6 +103,13 @@ class ReaderPanel {
       view.webview.html = getErrorHtml(view.webview, error.message, terminalOptions);
       this.#updateVisibilityContext();
       throw error;
+    }
+
+    try {
+      await this.#saveProgress(chapter);
+    } catch (error) {
+      // The chapter is already on screen, so only the lost progress is reported.
+      vscode.window.showWarningMessage(`番茄阅读：本章阅读进度未能保存（${error.message}）。`);
     }
   }
 
@@ -355,18 +384,20 @@ body{padding:0 12px 58px;background:var(--vscode-terminal-background,var(--vscod
 </nav>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
+const configuredFontSize = ${Number(fontSize)};
 const saved = vscode.getState() || {};
-if (saved.fontSize) document.documentElement.style.setProperty('--reader-size', saved.fontSize + 'px');
+// A+/A- adjusts the configured size. Once the setting changes, the setting wins.
+if (saved.fontSize && saved.configuredFontSize === configuredFontSize) document.documentElement.style.setProperty('--reader-size', saved.fontSize + 'px');
 document.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-action]');
   if (!button || button.disabled) return;
   const action = button.dataset.action;
   if (action === 'larger' || action === 'smaller') {
     const style = getComputedStyle(document.documentElement);
-    const current = parseFloat(style.getPropertyValue('--reader-size')) || ${Number(fontSize)};
+    const current = parseFloat(style.getPropertyValue('--reader-size')) || configuredFontSize;
     const next = Math.max(12, Math.min(36, current + (action === 'larger' ? 1 : -1)));
     document.documentElement.style.setProperty('--reader-size', next + 'px');
-    vscode.setState({fontSize: next});
+    vscode.setState({fontSize: next, configuredFontSize});
     return;
   }
   vscode.postMessage({type: action});
@@ -396,14 +427,20 @@ function sanitizeChapterContent(html) {
 
 function decodeHtmlEntities(value) {
   return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, code) => String.fromCodePoint(parseInt(code, 16)))
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code) => decodeCodePoint(parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_, code) => decodeCodePoint(Number(code)))
     .replace(/&nbsp;/gi, ' ')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&amp;/gi, '&');
+}
+
+function decodeCodePoint(code) {
+  // Browsers also show U+FFFD for null, surrogate and out-of-range references.
+  const valid = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+  return valid ? String.fromCodePoint(code) : '\ufffd';
 }
 
 function escapeHtml(value) {
