@@ -350,7 +350,7 @@ async function activate(context) {
     ),
     vscode.commands.registerCommand('fanqieReader.continueBook', (item) =>
       runWithErrorHandling(async () => {
-        const book = item?.book || (item?.bookId ? await client.getBook(item.bookId) : undefined);
+        const book = item?.bookId ? await client.getBook(item.bookId) : undefined;
         if (!book) {
           return openFromInput(undefined, client, reader);
         }

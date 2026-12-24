@@ -367,6 +367,62 @@ test('member HTML with undefined metadata opens in the client and diagnostics om
   assert.doesNotMatch(JSON.stringify(diagnostics), /synthetic-secret|MEMBER_BODY|PREVIEW|7175147347041911356/);
 });
 
+test('font cache keeps only recently used fonts and is emptied by a refresh', async t => {
+  const fontRequests = [];
+  t.mock.method(global, 'fetch', async url => {
+    if (url.startsWith('https://font.example/')) {
+      fontRequests.push(url.match(/(\d+)\.woff2$/)[1]);
+      return new Response(new Uint8Array([1, 2, 3]));
+    }
+    const id = url.split('/').at(-1);
+    return new Response(`<style>@font-face{font-family:f${id};src:url(https://font.example/${id}.woff2);font-weight:400}</style>`
+      + `<div class="muye-reader-box font-f${id}"></div><script>window.__INITIAL_STATE__=`
+      + JSON.stringify({ reader: { chapterData: { itemId: id, content: '<p>正文</p>' } } }) + ';</script>');
+  });
+  const client = new FanqieClient({ get: async () => undefined });
+  const ids = Array.from({ length: 30 }, (_, index) => String(7000000000000 + index));
+  for (const id of ids) {
+    assert.match((await client.getChapter(id)).fontDataUri, /^data:font\/woff2;base64,/);
+    // Keep the first chapter in use so it outlives fonts that were loaded later.
+    await client.getChapter(ids[0]);
+  }
+  assert.deepEqual(fontRequests, ids);
+  assert.equal(client.fontCache.size, 20);
+  await client.getChapter(ids[1]);
+  assert.equal(fontRequests.length, 31);
+  assert.equal(client.fontCache.size, 20);
+  client.clearCache();
+  assert.equal(client.fontCache.size, 0);
+});
+
+test('an expired catalog is reloaded so newly published chapters become reachable', async t => {
+  const bookId = '9999999999999999999';
+  const ids = ['1111111111111111111', '2222222222222222222'];
+  let published = 1;
+  let catalogLoads = 0;
+  t.mock.method(global, 'fetch', async url => {
+    const id = url.split('/').at(-1);
+    let state;
+    if (url.includes('/page/')) {
+      catalogLoads++;
+      state = { page: { bookId, bookName: '合成书', chapterListWithVolume: [ids.slice(0, published).map(itemId => ({ itemId, title: itemId }))] } };
+    } else state = { reader: { chapterData: { itemId: id, bookId, content: '<p>正文</p>' } } };
+    return new Response('<script>window.__INITIAL_STATE__=' + JSON.stringify(state) + ';</script>');
+  });
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const client = new FanqieClient({ get: async () => undefined });
+  assert.equal((await client.getBook(bookId)).chapters.length, 1);
+  published = 2;
+  now += 29 * 60_000;
+  assert.equal((await client.getChapter(ids[0])).nextItemId, '');
+  assert.equal(catalogLoads, 1);
+  now += 60_000;
+  assert.equal((await client.getChapter(ids[0])).nextItemId, ids[1]);
+  assert.equal((await client.getBook(bookId)).chapters.length, 2);
+  assert.equal(catalogLoads, 2);
+});
+
 test('catalog order restores missing navigation, including volume boundaries and first/last chapters', async t => {
   const ids = ['1111111111111111111', '2222222222222222222', '3333333333333333333'];
   const bookId = '9999999999999999999';

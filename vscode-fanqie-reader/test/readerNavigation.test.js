@@ -75,5 +75,9 @@ test('reader buttons and commands navigate across volumes using the catalog and 
   await receive({ type: 'previous' });
   assert.equal(reader.currentChapter.id, ids[1]);
   assert.equal(reader.currentChapter.locked, false);
+  // A shelf node may still hold the catalog it was expanded with. Continuing must
+  // use the client's catalog, or progress in a newer chapter falls back to the first.
+  await commands.get('fanqieReader.continueBook')({ bookId, book: { id: bookId, chapters: [{ id: ids[0] }] } });
+  assert.equal(reader.currentChapter.id, ids[1]);
   assert.equal(catalogLoads, 1);
 });

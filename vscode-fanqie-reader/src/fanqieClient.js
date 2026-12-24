@@ -3,6 +3,8 @@
 const BASE_URL = 'https://fanqienovel.com';
 const COOKIE_SECRET_KEY = 'fanqieReader.cookie';
 const USER_AGENT_SECRET_KEY = 'fanqieReader.userAgent';
+const BOOK_CACHE_TTL_MS = 30 * 60 * 1000;
+const FONT_CACHE_LIMIT = 20;
 
 class FanqieError extends Error {
   constructor(message, code) {
@@ -56,6 +58,7 @@ class FanqieClient {
   clearCache() {
     this.bookCache.clear();
     this.bookMetadataCache.clear();
+    this.fontCache.clear();
   }
 
   dispose() {
@@ -118,8 +121,9 @@ class FanqieClient {
 
   async getBook(bookId, options = {}) {
     const id = requireNumericId(bookId, '书籍 ID');
-    if (!options.refresh && this.bookCache.has(id)) {
-      return this.bookCache.get(id);
+    const cachedBook = options.refresh ? undefined : this.#getCachedBook(id);
+    if (cachedBook) {
+      return cachedBook;
     }
 
     const page = await this.#getBookPage(id);
@@ -145,9 +149,20 @@ class FanqieClient {
       lastChapterTitle: String(page.lastChapterTitle || ''),
       volumes,
       chapters: allChapters,
+      loadedAt: Date.now(),
     };
     this.bookCache.set(id, book);
     this.bookMetadataCache.set(id, toBookMetadata(book));
+    return book;
+  }
+
+  #getCachedBook(id) {
+    const book = this.bookCache.get(id);
+    // Serialized books gain chapters over time, so a catalog is only reused briefly.
+    if (book && Date.now() - book.loadedAt >= BOOK_CACHE_TTL_MS) {
+      this.bookCache.delete(id);
+      return undefined;
+    }
     return book;
   }
 
@@ -217,7 +232,7 @@ class FanqieClient {
     const neighbor = value => /^[1-9][0-9]*$/.test(value || '') && value !== chapter.id ? value : '';
     let result = { ...chapter, previousItemId: neighbor(chapter.previousItemId), nextItemId: neighbor(chapter.nextItemId) };
     if (!chapter.bookId) return result;
-    let book = this.bookCache.get(chapter.bookId);
+    let book = this.#getCachedBook(chapter.bookId);
     if (!book && (!result.previousItemId || !result.nextItemId || !result.order)) {
       try { book = await this.getBook(chapter.bookId); } catch { return result; }
     }
@@ -389,8 +404,12 @@ class FanqieClient {
   }
 
   async #getFontDataUri(url, userAgent = getDefaultUserAgent()) {
-    if (this.fontCache.has(url)) {
-      return this.fontCache.get(url);
+    const cachedFont = this.fontCache.get(url);
+    if (cachedFont) {
+      // Reinsert so the least recently used font is the first one dropped.
+      this.fontCache.delete(url);
+      this.fontCache.set(url, cachedFont);
+      return cachedFont;
     }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 20_000);
@@ -406,6 +425,9 @@ class FanqieClient {
       const bytes = Buffer.from(await response.arrayBuffer());
       const dataUri = `data:font/woff2;base64,${bytes.toString('base64')}`;
       this.fontCache.set(url, dataUri);
+      if (this.fontCache.size > FONT_CACHE_LIMIT) {
+        this.fontCache.delete(this.fontCache.keys().next().value);
+      }
       return dataUri;
     } catch {
       // The chapter still opens. Its encrypted glyphs may look unusual until retried.
