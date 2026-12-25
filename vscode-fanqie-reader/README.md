@@ -35,7 +35,7 @@
 也可使用命令行：
 
 ```powershell
-code --install-extension .\fanqie-reader-0.7.12.vsix
+code --install-extension .\fanqie-reader-v0.7.13.vsix
 ```
 
 ## 使用
